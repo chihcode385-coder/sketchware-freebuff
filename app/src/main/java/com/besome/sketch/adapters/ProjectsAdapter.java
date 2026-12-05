@@ -5,8 +5,10 @@ import android.content.Intent;
 import android.view.LayoutInflater;
 import android.view.View;
 import android.view.ViewGroup;
+import android.widget.RadioGroup;
 
 import androidx.annotation.DrawableRes;
+import androidx.appcompat.app.AlertDialog;
 import androidx.annotation.NonNull;
 import androidx.recyclerview.widget.DiffUtil;
 import androidx.recyclerview.widget.RecyclerView;
@@ -18,6 +20,7 @@ import com.bumptech.glide.Glide;
 import com.bumptech.glide.signature.ObjectKey;
 import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
+import com.google.android.material.radiobutton.MaterialRadioButton;
 
 import java.io.File;
 import java.util.ArrayList;
@@ -33,12 +36,19 @@ import a.a.a.wq;
 import a.a.a.MapUtils;
 import mod.hey.studios.project.ProjectSettingsDialog;
 import mod.hey.studios.project.backup.BackupRestoreManager;
+import mod.hey.studios.project.folder.ProjectFolderManager.ProjectFolder;
 import mod.hey.studios.util.Helper;
 import pro.sketchware.R;
 import pro.sketchware.activities.main.fragments.projects.ProjectsFragment;
+import pro.sketchware.databinding.BottomSheetFolderOptionsBinding;
+import pro.sketchware.databinding.BottomSheetFolderPickerBinding;
 import pro.sketchware.databinding.BottomSheetProjectOptionsBinding;
+import pro.sketchware.databinding.DialogInputLayoutBinding;
 import pro.sketchware.databinding.MyprojectsItemBinding;
 import pro.sketchware.databinding.MyprojectsItemFolderBinding;
+import pro.sketchware.utility.SketchwareUtil;
+
+import static mod.hey.studios.project.folder.ProjectFolderManager.ROOT_ID;
 
 public class ProjectsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
     private static final int TYPE_PROJECT = 0;
@@ -187,6 +197,75 @@ public class ProjectsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
         holder.binding.folderName.setText(MapUtils.c(folderMap, KEY_FOLDER_NAME));
         holder.binding.folderCount.setText(activity.getString(R.string.project_folder_projects_count, MapUtils.b(folderMap, KEY_FOLDER_COUNT)));
         holder.binding.getRoot().setOnClickListener(v -> projectsFragment.openFolder(folderId));
+        holder.binding.getRoot().setOnLongClickListener(v -> {
+            showFolderOptionsBottomSheet(folderMap);
+            return true;
+        });
+    }
+
+    private void showFolderOptionsBottomSheet(HashMap<String, Object> folderMap) {
+        String folderId = MapUtils.c(folderMap, KEY_FOLDER_ID);
+        String folderName = MapUtils.c(folderMap, KEY_FOLDER_NAME);
+
+        BottomSheetDialog sheet = new BottomSheetDialog(activity);
+        BottomSheetFolderOptionsBinding binding = BottomSheetFolderOptionsBinding.inflate(LayoutInflater.from(activity));
+        sheet.setContentView(binding.getRoot());
+        binding.title.setText(folderName);
+
+        binding.renameFolder.setOnClickListener(v -> {
+            sheet.dismiss();
+            showRenameFolderDialog(folderId, folderName);
+        });
+
+        binding.deleteFolder.setOnClickListener(v -> {
+            sheet.dismiss();
+            confirmDeleteFolder(folderId, folderName);
+        });
+
+        sheet.show();
+    }
+
+    private void showRenameFolderDialog(String folderId, String folderName) {
+        DialogInputLayoutBinding dialogBinding = DialogInputLayoutBinding.inflate(LayoutInflater.from(activity));
+        dialogBinding.textInputLayout.setHint(R.string.common_word_folder_name);
+        dialogBinding.renameOccurrencesCheckBox.setVisibility(View.GONE);
+        dialogBinding.inputText.setText(folderName);
+        dialogBinding.inputText.setSelection(folderName.length());
+
+        AlertDialog dialog = new MaterialAlertDialogBuilder(activity)
+                .setTitle(R.string.project_folder_rename)
+                .setView(dialogBinding.getRoot())
+                .setNegativeButton(R.string.common_word_cancel, null)
+                .setPositiveButton(R.string.common_word_save, null)
+                .create();
+        dialog.show();
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String name = Helper.getText(dialogBinding.inputText).trim();
+            if (name.isEmpty()) {
+                dialogBinding.textInputLayout.setError(activity.getString(R.string.common_word_folder_name));
+                return;
+            }
+            if (!projectsFragment.renameFolder(folderId, name)) {
+                dialogBinding.textInputLayout.setError(activity.getString(R.string.project_folder_name_taken));
+                return;
+            }
+            dialog.dismiss();
+            SketchwareUtil.toast(activity.getString(R.string.project_folder_renamed));
+        });
+    }
+
+    private void confirmDeleteFolder(String folderId, String folderName) {
+        MaterialAlertDialogBuilder dialog = new MaterialAlertDialogBuilder(activity);
+        dialog.setIcon(R.drawable.ic_mtrl_delete);
+        dialog.setTitle(R.string.project_folder_delete);
+        dialog.setMessage(activity.getString(R.string.project_folder_delete_message, folderName));
+        dialog.setPositiveButton(R.string.common_word_delete, (v, which) -> {
+            projectsFragment.deleteFolder(folderId);
+            SketchwareUtil.toast(activity.getString(R.string.project_folder_deleted));
+        });
+        dialog.setNegativeButton(R.string.common_word_cancel, null);
+        dialog.show();
     }
 
     private void bindProject(ProjectViewHolder holder, HashMap<String, Object> projectMap) {
@@ -369,6 +448,11 @@ public class ProjectsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
             projectOptionsBSD.dismiss();
         });
 
+        binding.moveToFolder.setOnClickListener(v -> {
+            projectOptionsBSD.dismiss();
+            showMoveProjectBottomSheet(projectMap);
+        });
+
         binding.projectConfig.setOnClickListener(v -> {
             showProjectSettingDialog(projectMap);
             projectOptionsBSD.dismiss();
@@ -397,6 +481,56 @@ public class ProjectsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolde
         }
 
         projectOptionsBSD.show();
+    }
+
+    private void showMoveProjectBottomSheet(HashMap<String, Object> projectMap) {
+        String scId = MapUtils.c(projectMap, "sc_id");
+        String currentFolderId = projectsFragment.getFolderIdOfProject(scId);
+
+        BottomSheetDialog sheet = new BottomSheetDialog(activity);
+        BottomSheetFolderPickerBinding binding = BottomSheetFolderPickerBinding.inflate(LayoutInflater.from(activity));
+        sheet.setContentView(binding.getRoot());
+
+        RadioGroup group = binding.folderOptions;
+        String[] selectedFolderId = {currentFolderId == null ? ROOT_ID : currentFolderId};
+
+        group.setOnCheckedChangeListener((radioGroup, checkedId) -> {
+            View checked = radioGroup.findViewById(checkedId);
+            if (checked != null && checked.getTag() != null) {
+                selectedFolderId[0] = (String) checked.getTag();
+            }
+        });
+
+        addFolderOption(group, activity.getString(R.string.project_folder_none), ROOT_ID,
+                currentFolderId == null);
+
+        // Nested folders come right after their parent, and their path tells them apart.
+        for (ProjectFolder folder : projectsFragment.getAllFolders()) {
+            addFolderOption(group, projectsFragment.getFolderPath(folder.getId()), folder.getId(),
+                    folder.getId().equals(currentFolderId));
+        }
+
+        binding.confirmMove.setOnClickListener(v -> {
+            sheet.dismiss();
+            projectsFragment.moveProjectToFolder(scId, selectedFolderId[0]);
+            SketchwareUtil.toast(activity.getString(R.string.project_folder_moved));
+        });
+
+        sheet.show();
+    }
+
+    private void addFolderOption(RadioGroup group, String label, String folderId, boolean checked) {
+        MaterialRadioButton button = new MaterialRadioButton(activity);
+        button.setId(View.generateViewId());
+        button.setText(label);
+        button.setTag(folderId);
+
+        int padding = (int) (12 * activity.getResources().getDisplayMetrics().density);
+        button.setPadding(padding, padding, padding, padding);
+
+        group.addView(button, new RadioGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (checked) button.setChecked(true);
     }
 
     public static class ProjectViewHolder extends RecyclerView.ViewHolder {
