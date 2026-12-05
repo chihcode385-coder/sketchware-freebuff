@@ -34,11 +34,13 @@ import com.google.android.material.floatingactionbutton.ExtendedFloatingActionBu
 import com.google.android.material.transition.MaterialFadeThrough;
 import pro.sketchware.utility.AnalyticsHelper;
 
+import java.io.File;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -48,13 +50,19 @@ import a.a.a.DB;
 import a.a.a.MapUtils;
 import a.a.a.lC;
 import dev.chrisbanes.insetter.Insetter;
+import dev.pranav.filepicker.FilePickerCallback;
+import dev.pranav.filepicker.FilePickerDialogFragment;
+import dev.pranav.filepicker.FilePickerOptions;
+import dev.pranav.filepicker.SelectionMode;
 import mod.hey.studios.project.ProjectTracker;
+import mod.hey.studios.project.backup.BackupFactory;
 import mod.hey.studios.project.backup.BackupRestoreManager;
 import mod.hey.studios.project.folder.ProjectFolderManager;
 import mod.hey.studios.project.folder.ProjectFolderManager.ProjectFolder;
 import mod.hey.studios.util.Helper;
 import pro.sketchware.R;
 import pro.sketchware.activities.main.activities.MainActivity;
+import pro.sketchware.databinding.BottomSheetImportProjectBinding;
 import pro.sketchware.databinding.BottomSheetNewProjectBinding;
 import pro.sketchware.databinding.DialogInputLayoutBinding;
 import pro.sketchware.databinding.MyprojectsBinding;
@@ -95,6 +103,7 @@ public class ProjectsFragment extends DA {
     private DB preference;
     private SearchView projectsSearchView;
     private MenuProvider menuProvider;
+    private BackupRestoreManager backupRestoreManager;
     private int refreshGeneration;
 
     @Override
@@ -146,7 +155,87 @@ public class ProjectsFragment extends DA {
     }
 
     public void restoreProject() {
-        new BackupRestoreManager(getActivity(), this).restore();
+        getBackupRestoreManager().restore();
+    }
+
+    private BackupRestoreManager getBackupRestoreManager() {
+        if (backupRestoreManager == null) {
+            backupRestoreManager = new BackupRestoreManager(getActivity(), this);
+        }
+        return backupRestoreManager;
+    }
+
+    private void showImportBottomSheet() {
+        BottomSheetDialog sheet = new BottomSheetDialog(requireContext());
+        BottomSheetImportProjectBinding sheetBinding = BottomSheetImportProjectBinding.inflate(LayoutInflater.from(requireContext()));
+        sheet.setContentView(sheetBinding.getRoot());
+
+        sheetBinding.importSwbFolder.setOnClickListener(v -> {
+            sheet.dismiss();
+            importSwbProjectsFolder();
+        });
+
+        sheetBinding.importProject.setOnClickListener(v -> {
+            sheet.dismiss();
+            restoreProject();
+        });
+
+        sheet.show();
+    }
+
+    private void importSwbProjectsFolder() {
+        FilePickerOptions options = new FilePickerOptions();
+        options.setSelectionMode(SelectionMode.FOLDER);
+        options.setTitle(getString(R.string.project_import_select_folder));
+
+        FilePickerCallback callback = new FilePickerCallback() {
+            @Override
+            public void onFileSelected(@NonNull File folder) {
+                if (folder == null) return;
+                executorService.execute(() -> {
+                    List<File> backups = new ArrayList<>();
+                    collectSwbFiles(folder, backups, 0);
+                    backups.sort(Comparator.comparing(File::getName, String.CASE_INSENSITIVE_ORDER));
+
+                    Activity activity = getActivity();
+                    if (activity == null || activity.isFinishing()) return;
+                    activity.runOnUiThread(() -> {
+                        if (backups.isEmpty()) {
+                            SketchwareUtil.toast(getString(R.string.project_import_no_backups));
+                            return;
+                        }
+                        SketchwareUtil.toast(getString(R.string.project_import_queued, backups.size()));
+                        restoreBackupsOneByOne(backups, 0);
+                    });
+                });
+            }
+        };
+
+        new FilePickerDialogFragment(options, callback).show(getChildFragmentManager(), "importSwbFolderPicker");
+    }
+
+    /** Restores the backups one after another, so each project is finished before the next starts. */
+    private void restoreBackupsOneByOne(List<File> backups, int index) {
+        if (index >= backups.size()) {
+            refreshProjectsList();
+            return;
+        }
+        getBackupRestoreManager().doRestore(backups.get(index).getAbsolutePath(), false,
+                () -> restoreBackupsOneByOne(backups, index + 1));
+    }
+
+    private static void collectSwbFiles(File directory, List<File> out, int depth) {
+        if (directory == null || depth > 8) return;
+        File[] children = directory.listFiles();
+        if (children == null) return;
+
+        for (File child : children) {
+            if (child.isDirectory()) {
+                collectSwbFiles(child, out, depth + 1);
+            } else if (child.getName().toLowerCase(Locale.ENGLISH).endsWith("." + BackupFactory.EXTENSION)) {
+                out.add(child);
+            }
+        }
     }
 
     @Override
@@ -190,7 +279,7 @@ public class ProjectsFragment extends DA {
         });
 
         binding.iconSort.setOnClickListener(v -> showProjectSortingDialog());
-        binding.specialAction.getRoot().setOnClickListener(v -> restoreProject());
+        binding.specialAction.getRoot().setOnClickListener(v -> showImportBottomSheet());
         binding.folderBack.setOnClickListener(v -> navigateToParentFolder());
 
         folderBackCallback = new OnBackPressedCallback(false) {
