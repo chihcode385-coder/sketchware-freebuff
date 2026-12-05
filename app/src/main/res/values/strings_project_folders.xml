@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="project_folder_created">Folder created</string>
+    <string name="project_folder_name_taken">A folder with this name already exists</string>
+    <string name="project_folder_projects_count">%1$d projects</string>
+</resources>
