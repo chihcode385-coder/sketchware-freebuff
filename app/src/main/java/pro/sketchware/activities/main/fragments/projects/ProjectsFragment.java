@@ -297,6 +297,51 @@ public class ProjectsFragment extends DA {
         folderManager.removeProject(scId);
     }
 
+    /** Every folder, ordered so a nested folder comes right after its parent. */
+    public List<ProjectFolder> getAllFolders() {
+        return folderManager.getAllFolders();
+    }
+
+    public String getFolderIdOfProject(String scId) {
+        return folderManager.getFolderIdOfProject(scId);
+    }
+
+    /** The full folder path, e.g. {@code Games / Racing}. */
+    public String getFolderPath(String folderId) {
+        return folderManager.getPath(folderId);
+    }
+
+    public void moveProjectToFolder(String scId, String folderId) {
+        folderManager.addProject(folderId, scId);
+        refreshProjectsList();
+    }
+
+    /**
+     * @return false if another folder in the same parent already uses that name
+     */
+    public boolean renameFolder(String folderId, String newName) {
+        String parentId = folderManager.getParentId(folderId);
+        if (folderManager.isNameTaken(newName, parentId, folderId)) {
+            return false;
+        }
+        folderManager.renameFolder(folderId, newName);
+        if (currentFolderId.equals(folderId)) {
+            updateFolderUi();
+        }
+        refreshProjectsList();
+        return true;
+    }
+
+    public void deleteFolder(String folderId) {
+        boolean wasOpen = currentFolderId.equals(folderId);
+        folderManager.deleteFolder(folderId);
+        if (wasOpen) {
+            currentFolderId = ROOT_ID;
+            updateFolderUi();
+        }
+        refreshProjectsList();
+    }
+
     private void showCreateBottomSheet() {
         BottomSheetDialog sheet = new BottomSheetDialog(requireContext());
         BottomSheetNewProjectBinding sheetBinding = BottomSheetNewProjectBinding.inflate(LayoutInflater.from(requireContext()));
