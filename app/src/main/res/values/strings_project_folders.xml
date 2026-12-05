@@ -11,4 +11,12 @@
     <string name="project_folder_delete">Delete folder</string>
     <string name="project_folder_deleted">Folder deleted</string>
     <string name="project_folder_delete_message">“%1$s” will be deleted. The projects and folders inside it will be moved to the parent folder.</string>
+    <string name="project_import_title">Import</string>
+    <string name="project_import_swb_folder">Import folder of .swb projects</string>
+    <string name="project_import_swb_folder_desc">Every backup in the folder is restored one by one</string>
+    <string name="project_import_project">Import project</string>
+    <string name="project_import_project_desc">Pick one or more .swb backups</string>
+    <string name="project_import_select_folder">Select the folder containing .swb backups</string>
+    <string name="project_import_no_backups">No .swb backups were found in that folder</string>
+    <string name="project_import_queued">%1$d backups queued, restoring one by one</string>
 </resources>
