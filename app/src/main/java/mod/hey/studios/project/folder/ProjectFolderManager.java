@@ -6,8 +6,11 @@ import org.json.JSONObject;
 
 import java.io.File;
 import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Set;
 
 import a.a.a.wq;
 import pro.sketchware.utility.FileUtil;
@@ -101,10 +104,80 @@ public class ProjectFolderManager {
     }
 
     public boolean isNameTaken(String name, String parentId) {
+        return isNameTaken(name, parentId, null);
+    }
+
+    /**
+     * @param excludeId a folder to ignore, so a folder can keep its own name while being renamed
+     */
+    public boolean isNameTaken(String name, String parentId, String excludeId) {
         for (ProjectFolder folder : getFolders(parentId)) {
+            if (excludeId != null && folder.getId().equals(excludeId)) continue;
             if (folder.getName().equalsIgnoreCase(name)) return true;
         }
         return false;
+    }
+
+    /** All folders, ordered depth first, so a nested folder always comes after its parent. */
+    public List<ProjectFolder> getAllFolders() {
+        List<ProjectFolder> ordered = new ArrayList<>();
+        collectFolders(ROOT_ID, ordered, new HashSet<>());
+        for (ProjectFolder folder : folders.values()) {
+            if (!ordered.contains(folder)) ordered.add(folder);
+        }
+        return ordered;
+    }
+
+    private void collectFolders(String parentId, List<ProjectFolder> out, Set<String> visited) {
+        List<ProjectFolder> children = getFolders(parentId);
+        children.sort(Comparator.comparing(ProjectFolder::getName, String.CASE_INSENSITIVE_ORDER));
+        for (ProjectFolder child : children) {
+            if (!visited.add(child.getId())) continue;
+            out.add(child);
+            collectFolders(child.getId(), out, visited);
+        }
+    }
+
+    /** The full folder path, e.g. {@code Games / Racing}. */
+    public String getPath(String folderId) {
+        return getPath(folderId, 0);
+    }
+
+    private String getPath(String folderId, int depth) {
+        ProjectFolder folder = getFolder(folderId);
+        if (folder == null || depth > 32) return "";
+        String parentPath = getPath(folder.getParentId(), depth + 1);
+        return parentPath.isEmpty() ? folder.getName() : parentPath + " / " + folder.getName();
+    }
+
+    public void renameFolder(String folderId, String newName) {
+        ProjectFolder folder = getFolder(folderId);
+        if (folder == null || newName == null || newName.isEmpty()) return;
+        folder.setName(newName);
+        save();
+    }
+
+    /**
+     * Deletes a folder only. The projects and folders it contained are moved to its parent, so
+     * nothing is lost.
+     */
+    public void deleteFolder(String folderId) {
+        ProjectFolder folder = getFolder(folderId);
+        if (folder == null) return;
+
+        String parentId = folder.getParentId();
+        for (ProjectFolder child : folders.values()) {
+            if (child.getParentId().equals(folderId)) {
+                child.setParentId(parentId);
+            }
+        }
+
+        List<String> projectIds = new ArrayList<>(folder.getProjectIds());
+        folders.remove(folderId);
+        for (String scId : projectIds) {
+            addProject(parentId, scId);
+        }
+        save();
     }
 
     public ProjectFolder createFolder(String name, String parentId) {
@@ -119,12 +192,19 @@ public class ProjectFolderManager {
     }
 
     public void addProject(String folderId, String scId) {
-        ProjectFolder folder = getFolder(folderId);
-        if (folder == null || scId == null) return;
+        if (scId == null) return;
 
         for (ProjectFolder other : folders.values()) {
             other.getProjectIds().remove(scId);
         }
+
+        ProjectFolder folder = getFolder(folderId);
+        if (folder == null) {
+            // Moving to the top level: no folder needs to know about the project.
+            save();
+            return;
+        }
+
         folder.getProjectIds().add(scId);
         save();
     }
@@ -158,8 +238,8 @@ public class ProjectFolderManager {
 
     public static class ProjectFolder {
         private final String id;
-        private final String name;
-        private final String parentId;
+        private String name;
+        private String parentId;
         private final List<String> projectIds;
 
         public ProjectFolder(String id, String name, String parentId) {
@@ -209,8 +289,16 @@ public class ProjectFolderManager {
             return name;
         }
 
+        public void setName(String name) {
+            this.name = name;
+        }
+
         public String getParentId() {
             return parentId;
+        }
+
+        public void setParentId(String parentId) {
+            this.parentId = parentId;
         }
 
         public List<String> getProjectIds() {
