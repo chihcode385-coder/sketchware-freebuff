@@ -38,13 +38,22 @@ import pro.sketchware.R;
 import pro.sketchware.activities.main.fragments.projects.ProjectsFragment;
 import pro.sketchware.databinding.BottomSheetProjectOptionsBinding;
 import pro.sketchware.databinding.MyprojectsItemBinding;
+import pro.sketchware.databinding.MyprojectsItemFolderBinding;
 
-public class ProjectsAdapter extends RecyclerView.Adapter<ProjectsAdapter.ProjectViewHolder> {
+public class ProjectsAdapter extends RecyclerView.Adapter<RecyclerView.ViewHolder> {
+    private static final int TYPE_PROJECT = 0;
+    private static final int TYPE_FOLDER = 1;
+    public static final String KEY_IS_FOLDER = "is_folder";
+    public static final String KEY_FOLDER_ID = "folder_id";
+    public static final String KEY_FOLDER_NAME = "folder_name";
+    public static final String KEY_FOLDER_COUNT = "folder_count";
+
     private final ProjectsFragment projectsFragment;
     private final Activity activity;
     private final DB preference;
-    private List<HashMap<String, Object>> shownProjects = new ArrayList<>();
+    private List<HashMap<String, Object>> shownItems = new ArrayList<>();
     private List<HashMap<String, Object>> allProjects;
+    private List<HashMap<String, Object>> folderItems = new ArrayList<>();
 
     public ProjectsAdapter(ProjectsFragment projectsFragment, List<HashMap<String, Object>> allProjects) {
         this.projectsFragment = projectsFragment;
@@ -58,12 +67,29 @@ public class ProjectsAdapter extends RecyclerView.Adapter<ProjectsAdapter.Projec
         allProjects = projects;
     }
 
+    public void setFolderItems(List<HashMap<String, Object>> folders) {
+        folderItems = folders;
+    }
+
+    public static boolean isFolderItem(HashMap<String, Object> item) {
+        return MapUtils.a(item, KEY_IS_FOLDER);
+    }
+
+    private static String getItemKey(HashMap<String, Object> item) {
+        return isFolderItem(item)
+                ? "folder:" + MapUtils.c(item, KEY_FOLDER_ID)
+                : "project:" + MapUtils.c(item, "sc_id");
+    }
+
     public void filterData(String query) {
-        List<HashMap<String, Object>> newProjects = query.isEmpty() ? allProjects : new ArrayList<>();
-        if (!query.isEmpty()) {
+        List<HashMap<String, Object>> newItems = new ArrayList<>();
+        if (query.isEmpty()) {
+            newItems.addAll(folderItems);
+            newItems.addAll(allProjects);
+        } else {
             for (HashMap<String, Object> project : allProjects) {
                 if (matchesQuery(project, query)) {
-                    newProjects.add(project);
+                    newItems.add(project);
                 }
             }
         }
@@ -71,25 +97,30 @@ public class ProjectsAdapter extends RecyclerView.Adapter<ProjectsAdapter.Projec
         DiffUtil.DiffResult result = DiffUtil.calculateDiff(new DiffUtil.Callback() {
             @Override
             public int getOldListSize() {
-                return shownProjects.size();
+                return shownItems.size();
             }
 
             @Override
             public int getNewListSize() {
-                return newProjects.size();
+                return newItems.size();
             }
 
             @Override
             public boolean areItemsTheSame(int oldItemPosition, int newItemPosition) {
-                String oldScId = MapUtils.c(shownProjects.get(oldItemPosition), "sc_id");
-                String newScId = MapUtils.c(newProjects.get(newItemPosition), "sc_id");
-                return oldScId.equalsIgnoreCase(newScId);
+                return getItemKey(shownItems.get(oldItemPosition))
+                        .equalsIgnoreCase(getItemKey(newItems.get(newItemPosition)));
             }
 
             @Override
             public boolean areContentsTheSame(int oldItemPosition, int newItemPosition) {
-                HashMap<String, Object> oldMap = shownProjects.get(oldItemPosition);
-                HashMap<String, Object> newMap = newProjects.get(newItemPosition);
+                HashMap<String, Object> oldMap = shownItems.get(oldItemPosition);
+                HashMap<String, Object> newMap = newItems.get(newItemPosition);
+
+                if (isFolderItem(oldMap) || isFolderItem(newMap)) {
+                    return MapUtils.c(oldMap, KEY_FOLDER_NAME).equals(MapUtils.c(newMap, KEY_FOLDER_NAME))
+                            && MapUtils.b(oldMap, KEY_FOLDER_COUNT) == MapUtils.b(newMap, KEY_FOLDER_COUNT);
+                }
+
                 for (String key : Arrays.asList("my_app_name", "my_ws_name", "sc_ver_name", "sc_ver_code", "my_sc_pkg_name")) {
                     if (!MapUtils.c(oldMap, key).equals(MapUtils.c(newMap, key))) {
                         return false;
@@ -100,14 +131,19 @@ public class ProjectsAdapter extends RecyclerView.Adapter<ProjectsAdapter.Projec
                 return oldCustomIcon == newCustomIcon;
             }
         }, true);
-        shownProjects = newProjects;
+        shownItems = newItems;
         result.dispatchUpdatesTo(this);
         notifyDataSetChanged();
     }
 
     @Override
     public int getItemCount() {
-        return shownProjects.size();
+        return shownItems.size();
+    }
+
+    @Override
+    public int getItemViewType(int position) {
+        return isFolderItem(shownItems.get(position)) ? TYPE_FOLDER : TYPE_PROJECT;
     }
 
     private boolean matchesQuery(HashMap<String, Object> projectMap, String searchQuery) {
@@ -134,9 +170,27 @@ public class ProjectsAdapter extends RecyclerView.Adapter<ProjectsAdapter.Projec
     }
 
     @Override
-    public void onBindViewHolder(@NonNull ProjectViewHolder holder, int position) {
-        holder.itemView.setBackgroundResource(getShapedBackgroundForList(shownProjects, position));
-        HashMap<String, Object> projectMap = shownProjects.get(position);
+    public void onBindViewHolder(@NonNull RecyclerView.ViewHolder holder, int position) {
+        HashMap<String, Object> item = shownItems.get(position);
+
+        if (holder instanceof FolderViewHolder) {
+            bindFolder((FolderViewHolder) holder, item);
+            return;
+        }
+
+        bindProject((ProjectViewHolder) holder, item);
+    }
+
+    private void bindFolder(FolderViewHolder holder, HashMap<String, Object> folderMap) {
+        String folderId = MapUtils.c(folderMap, KEY_FOLDER_ID);
+
+        holder.binding.folderName.setText(MapUtils.c(folderMap, KEY_FOLDER_NAME));
+        holder.binding.folderCount.setText(activity.getString(R.string.project_folder_projects_count, MapUtils.b(folderMap, KEY_FOLDER_COUNT)));
+        holder.binding.getRoot().setOnClickListener(v -> projectsFragment.openFolder(folderId));
+    }
+
+    private void bindProject(ProjectViewHolder holder, HashMap<String, Object> projectMap) {
+        holder.itemView.setBackgroundResource(getShapedBackgroundForList(shownItems, holder.getAbsoluteAdapterPosition()));
         String scId = MapUtils.c(projectMap, "sc_id");
 
         holder.binding.imgIcon.setImageResource(R.drawable.default_icon);
@@ -209,18 +263,24 @@ public class ProjectsAdapter extends RecyclerView.Adapter<ProjectsAdapter.Projec
         };
 
         holder.binding.expand.setOnClickListener(showProjectSettingsDialog);
-        holder.binding.imgIcon.setOnClickListener(v -> toProjectSettingOrRequestPermission(projectMap, position));
+        holder.binding.imgIcon.setOnClickListener(v -> toProjectSettingOrRequestPermission(projectMap, holder.getAbsoluteAdapterPosition()));
         holder.binding.getRoot().setOnLongClickListener(v -> {
-            showProjectOptionsBottomSheet(projectMap, holder.getAbsoluteAdapterPosition());
+            int currentPosition = holder.getAbsoluteAdapterPosition();
+            if (currentPosition != RecyclerView.NO_POSITION) {
+                showProjectOptionsBottomSheet(projectMap, currentPosition);
+            }
             return true;
         });
     }
 
     @NonNull
     @Override
-    public ProjectViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
-        MyprojectsItemBinding binding = MyprojectsItemBinding.inflate(LayoutInflater.from(parent.getContext()), parent, false);
-        return new ProjectViewHolder(binding);
+    public RecyclerView.ViewHolder onCreateViewHolder(@NonNull ViewGroup parent, int viewType) {
+        LayoutInflater inflater = LayoutInflater.from(parent.getContext());
+        if (viewType == TYPE_FOLDER) {
+            return new FolderViewHolder(MyprojectsItemFolderBinding.inflate(inflater, parent, false));
+        }
+        return new ProjectViewHolder(MyprojectsItemBinding.inflate(inflater, parent, false));
     }
 
     private void deleteProject(HashMap<String, Object> projectMap, int position) {
@@ -230,9 +290,12 @@ public class ProjectsAdapter extends RecyclerView.Adapter<ProjectsAdapter.Projec
         String scId = MapUtils.c(projectMap, "sc_id");
         new Thread(() -> {
             lC.a(activity, scId);
+            projectsFragment.onProjectDeleted(scId);
             activity.runOnUiThread(() -> {
                 progressDialog.dismiss();
-                shownProjects.remove(position);
+                if (position >= 0 && position < shownItems.size()) {
+                    shownItems.remove(position);
+                }
                 notifyDataSetChanged();
                 allProjects.remove(projectMap);
             });
@@ -340,6 +403,15 @@ public class ProjectsAdapter extends RecyclerView.Adapter<ProjectsAdapter.Projec
         final MyprojectsItemBinding binding;
 
         ProjectViewHolder(MyprojectsItemBinding binding) {
+            super(binding.getRoot());
+            this.binding = binding;
+        }
+    }
+
+    public static class FolderViewHolder extends RecyclerView.ViewHolder {
+        final MyprojectsItemFolderBinding binding;
+
+        FolderViewHolder(MyprojectsItemFolderBinding binding) {
             super(binding.getRoot());
             this.binding = binding;
         }

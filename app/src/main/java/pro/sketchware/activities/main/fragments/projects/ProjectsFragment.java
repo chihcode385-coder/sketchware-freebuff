@@ -13,57 +13,79 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.widget.RadioButton;
 
+import androidx.activity.OnBackPressedCallback;
 import androidx.activity.result.ActivityResultLauncher;
 import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
+import androidx.appcompat.app.AlertDialog;
 import androidx.appcompat.widget.SearchView;
 import androidx.core.view.MenuProvider;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.widget.NestedScrollView;
-import androidx.recyclerview.widget.DiffUtil;
 
 import com.besome.sketch.adapters.ProjectsAdapter;
 import com.besome.sketch.design.DesignActivity;
 import com.besome.sketch.editor.manage.library.ProjectComparator;
 import com.besome.sketch.projects.MyProjectSettingActivity;
+import com.google.android.material.bottomsheet.BottomSheetDialog;
 import com.google.android.material.dialog.MaterialAlertDialogBuilder;
 import com.google.android.material.floatingactionbutton.ExtendedFloatingActionButton;
 import com.google.android.material.transition.MaterialFadeThrough;
 import pro.sketchware.utility.AnalyticsHelper;
 
 import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
-import java.util.stream.IntStream;
 
 import a.a.a.DA;
 import a.a.a.DB;
+import a.a.a.MapUtils;
 import a.a.a.lC;
 import dev.chrisbanes.insetter.Insetter;
 import mod.hey.studios.project.ProjectTracker;
 import mod.hey.studios.project.backup.BackupRestoreManager;
+import mod.hey.studios.project.folder.ProjectFolderManager;
+import mod.hey.studios.project.folder.ProjectFolderManager.ProjectFolder;
+import mod.hey.studios.util.Helper;
 import pro.sketchware.R;
 import pro.sketchware.activities.main.activities.MainActivity;
+import pro.sketchware.databinding.BottomSheetNewProjectBinding;
+import pro.sketchware.databinding.DialogInputLayoutBinding;
 import pro.sketchware.databinding.MyprojectsBinding;
 import pro.sketchware.databinding.SortProjectDialogBinding;
+import pro.sketchware.utility.SketchwareUtil;
 import pro.sketchware.utility.UI;
+
+import static mod.hey.studios.project.folder.ProjectFolderManager.ROOT_ID;
 
 public class ProjectsFragment extends DA {
     private final ExecutorService executorService = Executors.newSingleThreadExecutor();
     private final List<HashMap<String, Object>> projectsList = new ArrayList<>();
+    private final ProjectFolderManager folderManager = new ProjectFolderManager();
     private MyprojectsBinding binding;
     private ProjectsAdapter projectsAdapter;
+    private ExtendedFloatingActionButton fab;
+    private OnBackPressedCallback folderBackCallback;
+    private String currentFolderId = ROOT_ID;
+    private String pendingProjectFolderId = ROOT_ID;
     public final ActivityResultLauncher<Intent> openProjectSettings = registerForActivityResult(new ActivityResultContracts.StartActivityForResult(), result -> {
         if (result.getResultCode() == Activity.RESULT_OK) {
             Intent data = result.getData();
             if (data != null) {
                 String sc_id = data.getStringExtra("sc_id");
                 if (data.getBooleanExtra("is_new", false)) {
+                    if (!pendingProjectFolderId.isEmpty()) {
+                        folderManager.addProject(pendingProjectFolderId, sc_id);
+                    }
+                    pendingProjectFolderId = ROOT_ID;
                     toDesignActivity(sc_id);
-                    addProject(sc_id);
+                    refreshProjectsList();
                 } else {
                     updateProject(sc_id);
                 }
@@ -143,8 +165,8 @@ public class ProjectsFragment extends DA {
     public void onViewCreated(@NonNull View view, @Nullable Bundle savedInstanceState) {
         preference = new DB(requireContext(), "project");
 
-        ExtendedFloatingActionButton fab = requireActivity().findViewById(R.id.create_new_project);
-        fab.setOnClickListener((v) -> toProjectSettingsActivity());
+        fab = requireActivity().findViewById(R.id.create_new_project);
+        fab.setOnClickListener((v) -> showCreateBottomSheet());
         Insetter.builder().margin(WindowInsetsCompat.Type.navigationBars()).applyToView(fab);
 
         binding.swipeRefresh.setOnRefreshListener(this::refreshProjectsList);
@@ -169,6 +191,17 @@ public class ProjectsFragment extends DA {
 
         binding.iconSort.setOnClickListener(v -> showProjectSortingDialog());
         binding.specialAction.getRoot().setOnClickListener(v -> restoreProject());
+        binding.folderBack.setOnClickListener(v -> navigateToParentFolder());
+
+        folderBackCallback = new OnBackPressedCallback(false) {
+            @Override
+            public void handleOnBackPressed() {
+                navigateToParentFolder();
+            }
+        };
+        requireActivity().getOnBackPressedDispatcher().addCallback(getViewLifecycleOwner(), folderBackCallback);
+
+        updateFolderUi();
 
         menuProvider = new MenuProvider() {
             @Override
@@ -212,6 +245,106 @@ public class ProjectsFragment extends DA {
         } else {
             requireActivity().addMenuProvider(menuProvider);
         }
+        if (folderBackCallback != null) {
+            folderBackCallback.setEnabled(!hidden && !currentFolderId.isEmpty());
+        }
+    }
+
+    public void openFolder(String folderId) {
+        if (folderId == null || folderId.isEmpty()) return;
+        currentFolderId = folderId;
+        updateFolderUi();
+        clearSearchQuery();
+        refreshProjectsList();
+    }
+
+    private void navigateToParentFolder() {
+        if (currentFolderId.isEmpty()) return;
+        currentFolderId = folderManager.getParentId(currentFolderId);
+        updateFolderUi();
+        clearSearchQuery();
+        refreshProjectsList();
+    }
+
+    private void clearSearchQuery() {
+        if (projectsSearchView != null && !projectsSearchView.getQuery().toString().isEmpty()) {
+            projectsSearchView.setQuery("", false);
+        }
+        if (binding != null) {
+            binding.myprojects.scrollToPosition(0);
+        }
+    }
+
+    private void updateFolderUi() {
+        if (binding == null) return;
+
+        boolean insideFolder = !currentFolderId.isEmpty();
+        ProjectFolder folder = insideFolder ? folderManager.getFolder(currentFolderId) : null;
+
+        binding.folderBack.setVisibility(insideFolder ? View.VISIBLE : View.GONE);
+        binding.title.setText(folder != null ? folder.getName() : getString(R.string.common_word_projects));
+        binding.specialActionContainer.setVisibility(insideFolder ? View.GONE : View.VISIBLE);
+
+        if (fab != null) {
+            fab.setText(insideFolder ? R.string.common_word_new : R.string.common_word_new_project);
+        }
+        if (folderBackCallback != null) {
+            folderBackCallback.setEnabled(insideFolder && !isHidden());
+        }
+    }
+
+    public void onProjectDeleted(String scId) {
+        folderManager.removeProject(scId);
+    }
+
+    private void showCreateBottomSheet() {
+        BottomSheetDialog sheet = new BottomSheetDialog(requireContext());
+        BottomSheetNewProjectBinding sheetBinding = BottomSheetNewProjectBinding.inflate(LayoutInflater.from(requireContext()));
+        sheet.setContentView(sheetBinding.getRoot());
+
+        sheetBinding.newProject.setOnClickListener(v -> {
+            pendingProjectFolderId = currentFolderId;
+            sheet.dismiss();
+            toProjectSettingsActivity();
+        });
+
+        sheetBinding.newFolder.setOnClickListener(v -> {
+            sheet.dismiss();
+            showCreateFolderDialog();
+        });
+
+        sheet.show();
+    }
+
+    private void showCreateFolderDialog() {
+        DialogInputLayoutBinding dialogBinding = DialogInputLayoutBinding.inflate(getLayoutInflater());
+        dialogBinding.textInputLayout.setHint(R.string.common_word_folder_name);
+        dialogBinding.renameOccurrencesCheckBox.setVisibility(View.GONE);
+
+        AlertDialog dialog = new MaterialAlertDialogBuilder(requireActivity())
+                .setTitle(R.string.common_word_new_folder)
+                .setView(dialogBinding.getRoot())
+                .setNegativeButton(R.string.common_word_cancel, null)
+                .setPositiveButton(R.string.common_word_create, null)
+                .create();
+        dialog.show();
+
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String name = Helper.getText(dialogBinding.inputText).trim();
+            if (name.isEmpty()) {
+                dialogBinding.textInputLayout.setError(getString(R.string.common_word_folder_name));
+                return;
+            }
+            if (folderManager.isNameTaken(name, currentFolderId)) {
+                dialogBinding.textInputLayout.setError(getString(R.string.project_folder_name_taken));
+                return;
+            }
+
+            folderManager.createFolder(name, currentFolderId);
+            dialog.dismiss();
+            SketchwareUtil.toast(getString(R.string.project_folder_created));
+            refreshProjectsList();
+        });
     }
 
     public void refreshProjectsList() {
@@ -226,12 +359,51 @@ public class ProjectsFragment extends DA {
         }
 
         final int generation = ++refreshGeneration;
-        List<HashMap<String, Object>> oldProjectsSnapshot = new ArrayList<>(projectsList);
+        final String folderId = currentFolderId;
         executorService.execute(() -> {
+            folderManager.load();
             List<HashMap<String, Object>> loadedProjects = lC.a();
-            loadedProjects.sort(new ProjectComparator(preference.d("sortBy"),preference.a("pinnedProject", "-1")));
+            loadedProjects.sort(new ProjectComparator(preference.d("sortBy"), preference.a("pinnedProject", "-1")));
 
-            DiffUtil.DiffResult diffResult = DiffUtil.calculateDiff(new ProjectDiffCallback(oldProjectsSnapshot, loadedProjects));
+            Set<String> existingProjectIds = new HashSet<>();
+            for (HashMap<String, Object> project : loadedProjects) {
+                existingProjectIds.add(MapUtils.c(project, "sc_id"));
+            }
+
+            List<HashMap<String, Object>> visibleProjects = new ArrayList<>();
+            if (folderId.isEmpty()) {
+                for (HashMap<String, Object> project : loadedProjects) {
+                    if (!folderManager.isProjectInFolder(MapUtils.c(project, "sc_id"))) {
+                        visibleProjects.add(project);
+                    }
+                }
+            } else {
+                ProjectFolder folder = folderManager.getFolder(folderId);
+                List<String> projectIds = folder == null ? new ArrayList<>() : folder.getProjectIds();
+                for (HashMap<String, Object> project : loadedProjects) {
+                    if (projectIds.contains(MapUtils.c(project, "sc_id"))) {
+                        visibleProjects.add(project);
+                    }
+                }
+            }
+
+            List<ProjectFolder> folders = folderManager.getFolders(folderId);
+            folders.sort(Comparator.comparing(ProjectFolder::getName, String.CASE_INSENSITIVE_ORDER));
+
+            List<HashMap<String, Object>> folderItems = new ArrayList<>();
+            for (ProjectFolder folder : folders) {
+                int projectCount = 0;
+                for (String projectId : folder.getProjectIds()) {
+                    if (existingProjectIds.contains(projectId)) projectCount++;
+                }
+
+                HashMap<String, Object> folderItem = new HashMap<>();
+                folderItem.put(ProjectsAdapter.KEY_IS_FOLDER, true);
+                folderItem.put(ProjectsAdapter.KEY_FOLDER_ID, folder.getId());
+                folderItem.put(ProjectsAdapter.KEY_FOLDER_NAME, folder.getName());
+                folderItem.put(ProjectsAdapter.KEY_FOLDER_COUNT, projectCount);
+                folderItems.add(folderItem);
+            }
 
             Activity activity = getActivity();
             if (activity != null && !activity.isFinishing()) {
@@ -243,30 +415,16 @@ public class ProjectsFragment extends DA {
                             binding.myprojects.setVisibility(View.VISIBLE);
                         }
                         projectsList.clear();
-                        projectsList.addAll(loadedProjects);
-                        diffResult.dispatchUpdatesTo(projectsAdapter);
-                        if (projectsSearchView != null)
+                        projectsList.addAll(visibleProjects);
+                        projectsAdapter.setAllProjects(projectsList);
+                        projectsAdapter.setFolderItems(folderItems);
+                        if (projectsSearchView != null) {
                             projectsAdapter.filterData(projectsSearchView.getQuery().toString());
+                        } else {
+                            projectsAdapter.filterData("");
+                        }
                     }
                 });
-            }
-        });
-    }
-
-    private void addProject(String sc_id) {
-        executorService.execute(() -> {
-            HashMap<String, Object> newProject = lC.b(sc_id);
-            if (newProject != null) {
-                Activity activity = getActivity();
-                if (activity != null && !activity.isFinishing()) {
-                    activity.runOnUiThread(() -> {
-                        if (binding != null) {
-                            projectsList.add(0, newProject);
-                            projectsAdapter.notifyDataSetChanged();
-                            binding.myprojects.scrollToPosition(0);
-                        }
-                    });
-                }
             }
         });
     }
@@ -278,13 +436,8 @@ public class ProjectsFragment extends DA {
                 Activity activity = getActivity();
                 if (activity != null && !activity.isFinishing()) {
                     activity.runOnUiThread(() -> {
-                        int index = IntStream.range(0, projectsList.size())
-                                .filter(i -> sc_id.equals(projectsList.get(i).get("sc_id")))
-                                .findFirst()
-                                .orElse(-1);
-                        if (index != -1) {
-                            projectsList.set(index, updatedProject);
-                            projectsAdapter.notifyDataSetChanged();
+                        if (binding != null) {
+                            refreshProjectsList();
                         }
                     });
                 }
@@ -335,39 +488,5 @@ public class ProjectsFragment extends DA {
         });
         dialog.setNegativeButton(R.string.common_word_cancel, null);
         dialog.show();
-    }
-
-    private static class ProjectDiffCallback extends DiffUtil.Callback {
-        private final List<HashMap<String, Object>> oldList;
-        private final List<HashMap<String, Object>> newList;
-
-        public ProjectDiffCallback(List<HashMap<String, Object>> oldList, List<HashMap<String, Object>> newList) {
-            this.oldList = oldList;
-            this.newList = newList;
-        }
-
-        @Override
-        public int getOldListSize() {
-            return oldList.size();
-        }
-
-        @Override
-        public int getNewListSize() {
-            return newList.size();
-        }
-
-        @Override
-        public boolean areItemsTheSame(int oldItemPosition, int newItemPosition) {
-            String oldId = (String) oldList.get(oldItemPosition).get("sc_id");
-            String newId = (String) newList.get(newItemPosition).get("sc_id");
-            return oldId.equals(newId);
-        }
-
-        @Override
-        public boolean areContentsTheSame(int oldItemPosition, int newItemPosition) {
-            HashMap<String, Object> oldItem = oldList.get(oldItemPosition);
-            HashMap<String, Object> newItem = newList.get(newItemPosition);
-            return oldItem.equals(newItem);
-        }
     }
 }
